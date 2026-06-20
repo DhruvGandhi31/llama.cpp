@@ -5,6 +5,8 @@ import re
 import logging
 import json
 import os
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any, Callable, Sequence, Mapping, Iterable, Protocol, ClassVar, runtime_checkable
 
@@ -578,13 +580,32 @@ class LlamaHfVocab(Vocab):
                 "You can install it with `pip install transformers`."
             ) from e
 
-        # Allow the tokenizer to default to slow or fast versions.
-        # Explicitly set tokenizer to use local paths.
-        self.tokenizer = AutoTokenizer.from_pretrained(
-            base_path,
-            cache_dir=base_path,
-            local_files_only=True,
-        )
+        # some models encode extra_special_tokens as a list (transformers v5); v4.x expects a dict
+        _tmp_dir: str | None = None
+        load_path = base_path
+        config_path = base_path / "tokenizer_config.json"
+        if config_path.is_file():
+            with open(config_path, encoding='utf-8') as f:
+                cfg = json.load(f)
+            if isinstance(cfg.get("extra_special_tokens"), list):
+                _tmp_dir = tempfile.mkdtemp()
+                load_path = Path(_tmp_dir)
+                for p in base_path.iterdir():
+                    if p.is_file() and p.suffix in ('.json', '.model'):
+                        shutil.copy2(p, load_path / p.name)
+                cfg["extra_special_tokens"] = {}
+                with open(load_path / "tokenizer_config.json", "w", encoding='utf-8') as f:
+                    json.dump(cfg, f)
+
+        try:
+            self.tokenizer = AutoTokenizer.from_pretrained(
+                load_path,
+                cache_dir=load_path,
+                local_files_only=True,
+            )
+        finally:
+            if _tmp_dir is not None:
+                shutil.rmtree(_tmp_dir, ignore_errors=True)
         assert self.tokenizer.is_fast  # assume tokenizer.json is used  # ty: ignore[unresolved-attribute]
 
         # Initialize lists and dictionaries for added tokens
